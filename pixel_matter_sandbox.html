@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Pixel Matter Sandbox</title>
+<style>
+:root{color-scheme:dark;--bg:#101318;--panel:#1b2028;--line:#343c49;--text:#e8edf5;--muted:#9ba8b8;--accent:#78b7ff}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif;touch-action:none}
+#app{height:100dvh;display:flex;flex-direction:column}
+header{height:43px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;background:#171c23;border-bottom:1px solid var(--line)}
+header strong{font-size:14px;letter-spacing:.3px}header span{font-size:11px;color:var(--muted)}
+#stage{position:relative;flex:1;min-height:0;background:#090c10;overflow:hidden}
+canvas{width:100%;height:100%;display:block;image-rendering:pixelated;touch-action:none}
+#hint{position:absolute;left:8px;top:8px;padding:5px 8px;border:1px solid #39414c;border-radius:5px;background:#111923cc;color:#cbd5e1;font-size:11px;pointer-events:none}
+#panel{flex:none;background:var(--panel);border-top:1px solid var(--line);padding:7px;display:flex;flex-direction:column;gap:7px}
+.row{display:flex;gap:6px;align-items:center;overflow-x:auto;scrollbar-width:none}.row::-webkit-scrollbar{display:none}
+button,select{background:#252d38;color:var(--text);border:1px solid #3b4655;border-radius:6px;padding:8px 10px;font:inherit;white-space:nowrap;min-height:36px}
+button:active{background:#34465b}button.active{background:#254b70;border-color:#78b7ff;color:white}
+.material{min-width:65px;display:flex;align-items:center;justify-content:center;gap:6px}
+.dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+label{color:var(--muted);font-size:11px;white-space:nowrap}
+input[type=range]{width:100px;accent-color:var(--accent)}
+.stat{font-size:11px;color:var(--muted);margin-left:auto;white-space:nowrap}
+#toast{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);background:#1e2938ee;border:1px solid #526174;border-radius:6px;padding:7px 10px;font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none}
+@media(min-width:700px){#panel{padding:10px}.row{justify-content:center}}
+</style>
+</head>
+<body>
+<div id="app">
+<header><strong>PIXEL MATTER SANDBOX</strong><span id="fps">2D cellular physics</span></header>
+<div id="stage"><canvas id="world"></canvas><div id="hint">Drag to draw · Pinch-free canvas · Tap tools below</div><div id="toast"></div></div>
+<div id="panel">
+ <div class="row" id="materials">
+  <button class="material active" data-m="sand"><i class="dot" style="background:#e6c15a"></i>Sand</button>
+  <button class="material" data-m="water"><i class="dot" style="background:#4d9de8"></i>Water</button>
+  <button class="material" data-m="stone"><i class="dot" style="background:#89919b"></i>Stone</button>
+  <button class="material" data-m="wood"><i class="dot" style="background:#9a633b"></i>Wood</button>
+  <button class="material" data-m="plant"><i class="dot" style="background:#58b75c"></i>Plant</button>
+  <button class="material" data-m="oil"><i class="dot" style="background:#76562d"></i>Oil</button>
+  <button class="material" data-m="fire"><i class="dot" style="background:#ff7138"></i>Fire</button>
+  <button class="material" data-m="lava"><i class="dot" style="background:#ed4928"></i>Lava</button>
+  <button class="material" data-m="ice"><i class="dot" style="background:#a8eaff"></i>Ice</button>
+  <button class="material" data-m="acid"><i class="dot" style="background:#9be34a"></i>Acid</button>
+  <button class="material" data-m="eraser"><i class="dot" style="background:#111"></i>Eraser</button>
+ </div>
+ <div class="row">
+  <button id="draw" class="active">Draw</button><button id="line">Line</button><button id="rect">Box</button><button id="circle">Circle</button><button id="fill">Fill</button>
+  <button id="pause">Pause</button><button id="clear">Clear</button>
+ </div>
+ <div class="row">
+  <label>Brush <b id="brushVal">5</b></label><input id="brush" type="range" min="1" max="18" value="5">
+  <label>Gravity</label><input id="gravity" type="range" min="0" max="2" step=".1" value="1">
+  <label>Speed</label><input id="speed" type="range" min="1" max="4" value="2">
+  <span class="stat" id="count">0 particles</span>
+ </div>
+</div>
+</div>
+<script>
+(()=>{
+const canvas=document.getElementById('world'),ctx=canvas.getContext('2d',{alpha:false});
+const stage=document.getElementById('stage'),W=180,H=120;
+const cells=new Uint8Array(W*H),life=new Uint8Array(W*H),heat=new Uint8Array(W*H);
+const EMPTY=0,SAND=1,WATER=2,STONE=3,WOOD=4,PLANT=5,OIL=6,FIRE=7,LAVA=8,ICE=9,ACID=10,SMOKE=11;
+const ids={sand:SAND,water:WATER,stone:STONE,wood:WOOD,plant:PLANT,oil:OIL,fire:FIRE,lava:LAVA,ice:ICE,acid:ACID,eraser:EMPTY};
+const colors=['#090d12','#e6c15a','#4d9de8','#89919b','#9a633b','#58b75c','#76562d','#ff7138','#ed4928','#a8eaff','#9be34a','#6c7785'];
+let selected=SAND,tool='draw',paused=false,brush=5,gravity=1,speed=2,down=false,start=null,last=null,frame=0;
+const idx=(x,y)=>y*W+x,inside=(x,y)=>x>=0&&x<W&&y>=0&&y<H;
+function resize(){const dpr=Math.min(devicePixelRatio||1,2),r=stage.getBoundingClientRect();canvas.width=Math.max(1,Math.floor(r.width*dpr));canvas.height=Math.max(1,Math.floor(r.height*dpr));ctx.imageSmoothingEnabled=false}
+new ResizeObserver(resize).observe(stage);resize();
+function put(x,y,m){if(!inside(x,y))return;let i=idx(x,y);cells[i]=m;life[i]=m===FIRE?18+Math.random()*22:m===LAVA?255:0;heat[i]=m===LAVA?230:0}
+function disk(cx,cy,r,m){for(let y=-r;y<=r;y++)for(let x=-r;x<=r;x++)if(x*x+y*y<=r*r&&Math.random()>.12)put(cx+x,cy+y,m)}
+function line(x0,y0,x1,y1,m){let dx=Math.abs(x1-x0),sx=x0<x1?1:-1,dy=-Math.abs(y1-y0),sy=y0<y1?1:-1,err=dx+dy;while(true){disk(x0,y0,brush,m);if(x0===x1&&y0===y1)break;let e=2*err;if(e>=dy){err+=dy;x0+=sx}if(e<=dx){err+=dx;y0+=sy}}}
+function swap(a,b){let t=cells[a];cells[a]=cells[b];cells[b]=t;t=life[a];life[a]=life[b];life[b]=t;t=heat[a];heat[a]=heat[b];heat[b]=t}
+function movable(m){return m===SAND||m===WATER||m===OIL||m===ACID||m===FIRE||m===SMOKE||m===LAVA}
+function update(){
+ frame++;
+ for(let y=H-2;y>=0;y--){
+  let dir=Math.random()<.5?1:-1;
+  for(let k=0;k<W;k++){
+   let x=(frame&1)?(dir===1?k:W-1-k):(dir===1?W-1-k:k),i=idx(x,y),m=cells[i];if(!m||!movable(m))continue;
+   if(m===FIRE||m===SMOKE){
+    if(life[i]>0)life[i]--;else{cells[i]=EMPTY;continue}
+    let ny=y-1,nx=x+(Math.random()<.5?-1:1);
+    if(m===FIRE){
+     for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){let xx=x+ox,yy=y+oy;if(!inside(xx,yy))continue;let j=idx(xx,yy),q=cells[j];if((q===WOOD||q===OIL||q===PLANT)&&Math.random()<.08){cells[j]=FIRE;life[j]=25+Math.random()*25}}
+    }
+    if(inside(nx,ny)&&cells[idx(nx,ny)]===EMPTY&&Math.random()<.65)swap(i,idx(nx,ny));
+    continue;
+   }
+   if(m===LAVA){
+    if(Math.random()<.002){cells[i]=STONE;continue}
+    if(Math.random()<.03){let j=idx(x,y-1);if(cells[j]===EMPTY){cells[j]=FIRE;life[j]=12}}
+   }
+   let downY=y+1,below=idx(x,downY),target=-1;
+   if(m===SAND||m===LAVA){
+    if(cells[below]===EMPTY)target=below;
+    else {let a=x+dir,b=x-dir;if(inside(a,downY)&&cells[idx(a,downY)]===EMPTY)target=idx(a,downY);else if(inside(b,downY)&&cells[idx(b,downY)]===EMPTY)target=idx(b,downY)}
+   }else{
+    if(cells[below]===EMPTY)target=below;
+    else if(m===SAND&&[WATER,OIL].includes(cells[below]))target=below;
+    else {let a=x+dir;if(inside(a,y)&&cells[idx(a,y)]===EMPTY)target=idx(a,y);else if(inside(x-dir,y)&&cells[idx(x-dir,y)]===EMPTY)target=idx(x-dir,y)}
+   }
+   if(target>=0&&Math.random()<gravity)swap(i,target);
+   if(m===WATER||m===OIL||m===ACID){
+    let xx=x+(Math.random()<.5?-1:1),yy=y;
+    if(inside(xx,yy)&&cells[idx(xx,yy)]===EMPTY&&Math.random()<.35)swap(idx(x,yy),idx(xx,yy));
+   }
+   if(m===ACID){
+    for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){let xx=x+ox,yy=y+oy;if(!inside(xx,yy))continue;let j=idx(xx,yy),q=cells[j];if(q&&q!==ACID&&q!==STONE&&Math.random()<.012){cells[j]=EMPTY;life[j]=0}}
+   }
+   if(m===LAVA){
+    for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){let xx=x+ox,yy=y+oy;if(!inside(xx,yy))continue;let j=idx(xx,yy),q=cells[j];if((q===WOOD||q===PLANT||q===OIL)&&Math.random()<.06){cells[j]=FIRE;life[j]=30}}
+   }
+  }
+ }
+}
+const image=document.createElement('canvas');image.width=W;image.height=H;const ictx=image.getContext('2d'),im=ictx.createImageData(W,H);
+function render(){
+ let n=0;for(let i=0;i<cells.length;i++){let m=cells[i];if(m)n++;let c=colors[m];let p=i*4;
+  if(m===FIRE||m===LAVA){let v=Math.random()*35;let rr=m===FIRE?255:238,gg=m===FIRE?Math.max(55,125-v):Math.max(35,65-v);im.data[p]=rr;im.data[p+1]=gg;im.data[p+2]=m===FIRE?25:20}
+  else{let h=c.slice(1),v=parseInt(h,16);im.data[p]=(v>>16)&255;im.data[p+1]=(v>>8)&255;im.data[p+2]=v&255}
+  im.data[p+3]=255;
+ }
+ ictx.putImageData(im,0,0);ctx.fillStyle='#090d12';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.imageSmoothingEnabled=false;ctx.drawImage(image,0,0,canvas.width,canvas.height);
+ document.getElementById('count').textContent=n+' particles';
+}
+function coords(e){let r=canvas.getBoundingClientRect();return{x:Math.floor((e.clientX-r.left)/r.width*W),y:Math.floor((e.clientY-r.top)/r.height*H)}}
+function applyShape(a,b){
+ if(tool==='draw')line(a.x,a.y,b.x,b.y,selected);
+ else if(tool==='line'){line(a.x,a.y,b.x,b.y,selected)}
+ else if(tool==='rect'){let x0=Math.min(a.x,b.x),x1=Math.max(a.x,b.x),y0=Math.min(a.y,b.y),y1=Math.max(a.y,b.y);for(let x=x0;x<=x1;x++){disk(x,y0,0,selected);disk(x,y1,0,selected)}for(let y=y0;y<=y1;y++){disk(x0,y,0,selected);disk(x1,y,0,selected)}}
+ else if(tool==='circle'){let r=Math.max(1,Math.round(Math.hypot(b.x-a.x,b.y-a.y)));for(let t=0;t<Math.PI*2;t+=.035)disk(Math.round(a.x+Math.cos(t)*r),Math.round(a.y+Math.sin(t)*r),0,selected)}
+}
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();canvas.setPointerCapture(e.pointerId);down=true;start=last=coords(e);if(tool==='fill'){let target=cells[idx(start.x,start.y)],rep=selected;if(target===rep)return;let stack=[idx(start.x,start.y)],seen=new Uint8Array(cells.length),limit=12000;while(stack.length&&limit--){let i=stack.pop();if(seen[i]||cells[i]!==target)continue;seen[i]=1;cells[i]=rep;let x=i%W,y=(i/W)|0;if(x)stack.push(i-1);if(x<W-1)stack.push(i+1);if(y)stack.push(i-W);if(y<H-1)stack.push(i+W)}}else if(tool==='draw')disk(start.x,start.y,brush,selected);});
+canvas.addEventListener('pointermove',e=>{if(!down)return;e.preventDefault();let p=coords(e);if(tool==='draw')line(last.x,last.y,p.x,p.y,selected);last=p});
+function finish(){if(!down)return;down=false;if(start&&last&&tool!=='draw'&&tool!=='fill')applyShape(start,last);start=last=null}
+canvas.addEventListener('pointerup',finish);canvas.addEventListener('pointercancel',finish);
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{selected=ids[b.dataset.m];document.querySelectorAll('[data-m]').forEach(x=>x.classList.toggle('active',x===b))});
+['draw','line','rect','circle','fill'].forEach(t=>document.getElementById(t).onclick=()=>{tool=t;['draw','line','rect','circle','fill'].forEach(x=>document.getElementById(x).classList.toggle('active',x===t))});
+document.getElementById('brush').oninput=e=>{brush=+e.target.value;document.getElementById('brushVal').textContent=brush};
+document.getElementById('gravity').oninput=e=>gravity=+e.target.value;
+document.getElementById('speed').oninput=e=>speed=+e.target.value;
+document.getElementById('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Resume':'Pause';e.target.classList.toggle('active',paused)};
+document.getElementById('clear').onclick=()=>{cells.fill(0);life.fill(0);heat.fill(0)};
+function loop(){if(!paused)for(let s=0;s<speed;s++)update();render();requestAnimationFrame(loop)}loop();
+})();
+</script>
+</body></html>
